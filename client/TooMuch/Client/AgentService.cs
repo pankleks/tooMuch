@@ -44,8 +44,11 @@ internal sealed class AgentService : ServiceBase
     protected override void OnSessionChange(SessionChangeDescription change)
     { Interlocked.Exchange(ref resetClock, 1); }
 
+    private readonly ErrorLogThrottle logThrottle = new();
+
     private void Log(Exception error)
     {
+        if (!logThrottle.ShouldLog(error, TimeSpan.FromMilliseconds(Environment.TickCount64))) return;
         try { EventLog.WriteEntry(error.ToString(), EventLogEntryType.Error); } catch { }
     }
 
@@ -85,6 +88,8 @@ internal sealed class AgentService : ServiceBase
                     var activeSessions = sessions.Any(id => SessionGuard.IsCountingSession(id,
                         agent.Policy.CountOnlyActive, agent.Policy.IdleThresholdSec, Log));
                     var (decision, counting) = UsageAccounting.Tick(agent, clock, watch.Elapsed, activeSessions);
+                    var notCounting = UsageAccounting.NotCountingReason(counting, decision,
+                        sessionScan.ActiveChild.Count, sessions.Count);
                     publishedStatus.Publish(ChildStatus.Create(agent.Policy, agent.LocalNow, agent.ActiveSeconds, DateTimeOffset.UtcNow));
                     var disconnectedChild = false;
                     if (decision.State == State.Locked)
@@ -111,7 +116,7 @@ internal sealed class AgentService : ServiceBase
                         else if (watch.Elapsed >= nextBeat)
                         {
                             nextBeat = watch.Elapsed + TimeSpan.FromSeconds(30);
-                            network = Beat(agent, decision.State == State.Locked, counting, ct);
+                            network = Beat(agent, decision.State == State.Locked, counting, notCounting, ct);
                         }
                     }
                 }
@@ -133,6 +138,27 @@ internal sealed class AgentService : ServiceBase
 
     private async Task Poll(Agent agent, CancellationToken ct)
     { try { await agent.PollConfigAsync(ct); } catch (Exception ex) { if (!ct.IsCancellationRequested) Log(ex); } }
-    private async Task Beat(Agent agent, bool locked, bool counting, CancellationToken ct)
-    { try { await agent.SendHeartbeatAsync(locked, counting, ct); } catch (Exception ex) { if (!ct.IsCancellationRequested) Log(ex); } }
+    private async Task Beat(Agent agent, bool locked, bool counting, string? notCounting, CancellationToken ct)
+    { try { await agent.SendHeartbeatAsync(locked, counting, ct, notCounting); } catch (Exception ex) { if (!ct.IsCancellationRequested) Log(ex); } }
+}
+
+// An offline PC fails the same requests every few seconds. Write each distinct
+// error to the Event Log at most once an hour so it does not push out other entries.
+internal sealed class ErrorLogThrottle
+{
+    private static readonly TimeSpan Window = TimeSpan.FromHours(1);
+    private readonly Dictionary<string, TimeSpan> lastLogged = new();
+
+    // Called from the service loop, network tasks and the pipe server.
+    public bool ShouldLog(Exception error, TimeSpan now)
+    {
+        var key = error.GetType().FullName + ": " + error.Message;
+        lock (lastLogged)
+        {
+            if (lastLogged.TryGetValue(key, out var at) && now - at < Window) return false;
+            if (lastLogged.Count >= 100) lastLogged.Clear();
+            lastLogged[key] = now;
+            return true;
+        }
+    }
 }

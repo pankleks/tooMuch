@@ -62,6 +62,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     : undefined;
   const app = Fastify({ logger: false, ...(https ? { https } : {}) });
   timeZone();
+  await fs.mkdir(dataDir(), { recursive: true });
   const withWriteLock = createWriteLock();
   // Handlers run after body parsing, validation and authentication hooks.
   // Keep each device's complete read-modify-write atomic, without making
@@ -108,7 +109,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     async (req, reply) => {
       if (!allowAutoRegister()) return reply.code(403).send({ error: "auto-register disabled" });
       const { hostname } = req.body as { hostname: string };
-      const { device } = await registerDevice(dataDir(), hostname);
+      const device = await registerDevice(dataDir(), hostname);
       return reply.send({ device_id: device.device_id, token: device.token });
     }
   );
@@ -151,13 +152,15 @@ export async function buildApp(): Promise<FastifyInstance> {
             active_min: { type: "number", minimum: 0, maximum: 100000 },
             locked: { type: "boolean" },
             counting: { type: "boolean" },
+            // Why the client is not counting, e.g. "no_child_session"; null while counting.
+            not_counting: { type: ["string", "null"], pattern: "^[a-z_]{1,32}$" },
             client_version: { type: "string", minLength: 1, maxLength: 64 },
           },
         },
       },
     },
     async (req, reply) => {
-      const body = req.body as { device_id: string; date: string; active_min: number; locked?: boolean; counting?: boolean; client_version?: string };
+      const body = req.body as { device_id: string; date: string; active_min: number; locked?: boolean; counting?: boolean; not_counting?: string | null; client_version?: string };
       const device = await deviceAuth(req, body.device_id);
       if (!device) return reply.code(401).send({ error: "unauthorized" });
       await recordHeartbeat(dataDir(), device, {
@@ -165,6 +168,7 @@ export async function buildApp(): Promise<FastifyInstance> {
         active_min: body.active_min,
         locked: body.locked ?? false,
         counting: body.counting,
+        not_counting: body.not_counting ?? undefined,
         client_version: body.client_version,
       });
       return reply.send({ ok: true, version: device.config.version, force_lock: device.config.force_lock });
@@ -240,6 +244,7 @@ export async function buildApp(): Promise<FastifyInstance> {
           force_lock: d.config.force_lock,
           locked: d.locked ?? null,
           counting: d.counting ?? null,
+          not_counting: d.not_counting ?? null,
           today: d.usage[today] ?? null,
           today_mode: mode,
           today_bonus_min: bonusMin,

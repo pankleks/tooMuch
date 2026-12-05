@@ -35,6 +35,7 @@ export interface DeviceFile {
   client_version?: string;
   locked?: boolean;
   counting?: boolean;
+  not_counting?: string; // client's reason while counting is false
   config: ServerConfig;
   usage: Record<string, UsageEntry>; // key YYYY-MM-DD
 }

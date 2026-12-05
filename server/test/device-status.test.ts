@@ -14,6 +14,13 @@ describe("admin device status dot", () => {
       .toEqual({ dot: "paused", label: "Online — timer is not counting" });
   });
 
+  it("explains why the timer is not counting", () => {
+    expect(deviceStatus({ last_seen: new Date(now - 30_000).toISOString(), counting: false, not_counting: "no_child_session" }, now))
+      .toEqual({ dot: "paused", label: "Online — timer is not counting: the child's account is not in use (check for another account)" });
+    expect(deviceStatus({ last_seen: new Date(now - 30_000).toISOString(), counting: false, not_counting: "constructor" }, now).label)
+      .toBe("Online — timer is not counting");
+  });
+
   it("keeps older clients orange and explains that their timer state is unknown", () => {
     expect(deviceStatus({ last_seen: new Date(now - 30_000).toISOString() }, now))
       .toEqual({ dot: "paused", label: "Online — timer status unavailable; update the client" });

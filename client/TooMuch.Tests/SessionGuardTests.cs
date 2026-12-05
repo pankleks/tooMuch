@@ -88,14 +88,23 @@ public class SessionGuardTests
     }
 
     [Fact]
-    public void FailedLockQueryRetainsChildForEnforcementAndContinuesScanning()
+    public void FailedLockQueryKeepsChildEnforcedAndCountingAndContinuesScanning()
     {
         var errors = new List<Exception>();
         var scan = SessionGuard.ScanSessions(new[] { 1, 2, 3, 4 }, id => id != 4,
             id => id == 1 ? throw new Win32Exception(5) : id == 2, errors.Add);
         Assert.Equal(new[] { 1, 2, 3 }, scan.ActiveChild);
-        Assert.Equal(new[] { 2 }, scan.Unlocked);
+        Assert.Equal(new[] { 1, 2 }, scan.Unlocked); // 1: unreadable lock state still counts.
         Assert.Single(errors);
+    }
+
+    [Theory]
+    [InlineData(0, true)]   // WTS_SESSIONSTATE_LOCK
+    [InlineData(1, false)]  // WTS_SESSIONSTATE_UNLOCK
+    [InlineData(-1, false)] // WTS_SESSIONSTATE_UNKNOWN must not stop counting
+    public void OnlyAnExplicitLockFlagMeansLocked(int flags, bool locked)
+    {
+        Assert.Equal(locked, SessionGuard.IsLockedFlag(flags));
     }
 
     [Fact]

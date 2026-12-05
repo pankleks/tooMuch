@@ -70,14 +70,15 @@ internal static class SessionGuard
         var unlocked = new List<int>();
         foreach (var id in active)
         {
-            try
-            {
-                if (!isChild(id)) continue;
-                // Retain verified child sessions even when their lock state is unknown.
-                activeChild.Add(id);
-                if (isUnlocked(id)) unlocked.Add(id);
-            }
-            catch (Exception ex) { log(ex); }
+            try { if (!isChild(id)) continue; }
+            catch (Exception ex) { log(ex); continue; }
+            activeChild.Add(id);
+            // A verified, active child session counts unless Windows says it is locked:
+            // an unreadable lock state must not silently give unlimited screen time.
+            bool isOpen;
+            try { isOpen = isUnlocked(id); }
+            catch (Exception ex) { log(ex); isOpen = true; }
+            if (isOpen) unlocked.Add(id);
         }
         return new SessionScan(activeChild, unlocked);
     }
@@ -94,10 +95,10 @@ internal static class SessionGuard
         finally { CloseHandle(token); }
     }
 
-    private static bool IsUnlocked(int id)
-    {
-        return ReadSessionInfo(id).Flags == 1;
-    }
+    private static bool IsUnlocked(int id) => !IsLockedFlag(ReadSessionInfo(id).Flags);
+
+    // WTS_SESSIONSTATE_LOCK = 0, UNLOCK = 1, UNKNOWN = -1. Only an explicit lock stops counting.
+    internal static bool IsLockedFlag(int flags) => flags == 0;
 
     internal static bool IsCountingSession(int id, bool countOnlyActive, int idleThresholdSec,
         Action<Exception>? log = null) =>
@@ -152,7 +153,7 @@ internal static class SessionGuard
 
     private static InfoLevel1 ReadSessionInfo(int id)
     {
-        // WTSSessionInfoEx: Windows 10/11 flags 0=locked, 1=unlocked.
+        // WTSSessionInfoEx: Windows 10/11 flags 0=locked, 1=unlocked, -1=unknown.
         if (!Query(IntPtr.Zero, id, 25, out var info, out var size))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         try

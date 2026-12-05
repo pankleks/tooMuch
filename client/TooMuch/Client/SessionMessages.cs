@@ -15,13 +15,25 @@ internal sealed class SessionMessages
     private readonly HashSet<string> warned;
     private readonly HashSet<string> confirmed;
     private readonly HashSet<string> attempted = new();
+    private readonly HttpClient http;
+    private readonly Func<IReadOnlyList<int>> unlockedSessions;
+    private readonly Func<int, string, string, uint, bool> showMessage;
     private string WarningFile => Path.Combine(config.DataDir, "warnings.json");
     private string ConfirmedFile => Path.Combine(config.DataDir, "confirmed-messages.json");
+    internal Task Presentation => presentation;
 
-    public SessionMessages(AgentConfig config, Action<Exception> log)
+    public SessionMessages(AgentConfig config, Action<Exception> log,
+        Func<IReadOnlyList<int>>? unlockedSessions = null,
+        Func<int, string, string, uint, bool>? showMessage = null,
+        HttpMessageHandler? httpHandler = null)
     {
         this.config = config;
         this.log = log;
+        this.unlockedSessions = unlockedSessions ?? (() => SessionGuard.UnlockedSessions(config.ChildSid, log));
+        this.showMessage = showMessage ?? SessionGuard.ShowMessage;
+        http = httpHandler is null ? new HttpClient() : new HttpClient(httpHandler);
+        http.Timeout = TimeSpan.FromSeconds(10);
+        http.DefaultRequestHeaders.Add("X-Device-Token", config.Token);
         warned = Read(WarningFile);
         confirmed = Read(ConfirmedFile);
     }
@@ -48,9 +60,9 @@ internal sealed class SessionMessages
             presentation = Task.Run(() => {
                 try
                 {
-                    if (ct.IsCancellationRequested || !SessionGuard.UnlockedSessions(config.ChildSid, log).Contains(session)) return;
+                    if (ct.IsCancellationRequested || !unlockedSessions().Contains(session)) return;
                     var unit = alert.Minutes == 1 ? "minute" : "minutes";
-                    SessionGuard.ShowMessage(session, "Time remaining",
+                    showMessage(session, "Time remaining",
                         $"You have {alert.Minutes} {unit} remaining.\nYour session will be disconnected when your time expires. Save your work.", 60);
                     warned.RemoveWhere(k => !k.StartsWith(agent.TodayKey + ":", StringComparison.Ordinal));
                     warned.Add(alert.Key);
@@ -78,8 +90,6 @@ internal sealed class SessionMessages
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            http.DefaultRequestHeaders.Add("X-Device-Token", config.Token);
             var url = $"{config.ServerUrl.TrimEnd('/')}/api/devices/{Uri.EscapeDataString(config.DeviceId)}/messages";
             var envelope = await http.GetFromJsonAsync<Envelope>(url, ct);
             var pending = envelope?.Messages ?? new();
@@ -89,15 +99,15 @@ internal sealed class SessionMessages
                 if (ct.IsCancellationRequested) return;
                 if (confirmed.Contains(message.Id)) { await Ack("confirmed"); continue; }
                 if (attempted.Contains(message.Id)) continue;
-                var sessions = SessionGuard.UnlockedSessions(config.ChildSid, log);
+                var sessions = unlockedSessions();
                 var remaining = (message.ExpiresAt - DateTimeOffset.UtcNow).TotalSeconds;
                 if (sessions.Count == 0 || remaining < 1) return;
                 await Ack("delivered");
                 // Recheck after HTTP: the child may have locked or left the session.
-                if (!SessionGuard.UnlockedSessions(config.ChildSid, log).Contains(sessions[0])) return;
+                if (!unlockedSessions().Contains(sessions[0])) return;
                 remaining = (message.ExpiresAt - DateTimeOffset.UtcNow).TotalSeconds;
                 if (remaining < 1) continue;
-                var ok = SessionGuard.ShowMessage(sessions[0], "Message from parent", message.Text,
+                var ok = showMessage(sessions[0], "Message from parent", message.Text,
                     (uint)Math.Clamp(remaining, 1, 60));
                 attempted.Add(message.Id);
                 if (ok)

@@ -1,7 +1,7 @@
 import { formatMinutes, formatQuota, remainingMinutes, usagePercent } from "./format.js";
 import { deviceStatus } from "./device-status.js";
 import { parseWindows } from "./windows.js";
-import { updateLiveDetails } from "./live-details.js";
+import { messageSummary, updateLiveDetails } from "./live-details.js";
 
 const DAY_NAMES = {1:"Mon",2:"Tue",3:"Wed",4:"Thu",5:"Fri",6:"Sat",7:"Sun"};
 // Lucide icons (ISC-licensed), embedded locally so the admin PWA works offline.
@@ -48,19 +48,6 @@ function todaySummary(d) {
   const t = d.today;
   if (!t) return "no data";
   return `${formatMinutes(t.active_min)} / ${formatQuota(t.quota)}`;
-}
-
-function messageStatusLabel(status) {
-  return {pending:"Pending",delivered:"Delivered to client",confirmed:"Confirmed (OK)",expired:"Expired"}[status] || status;
-}
-
-function messageSentAt(value) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Unknown time" : new Intl.DateTimeFormat(undefined, {dateStyle:"short",timeStyle:"short"}).format(date);
-}
-
-function messageSummary(message) {
-  return `${messageSentAt(message.created_at)} — ${message.text} — ${messageStatusLabel(message.status)}`;
 }
 
 async function copyTextToClipboard(text) {
@@ -181,7 +168,7 @@ function buildCard(d) {
   card.innerHTML = `
     <div class="row usage-row">
       <span class="usage-summary" title="Used today: ${formatMinutes(usedToday)}" aria-label="Used today: ${formatMinutes(usedToday)}"><strong>${formatMinutes(usedToday)}</strong></span>
-      <div class="bar" role="img" aria-label="${remainingAriaLabel}"><i style="width:${barWidth(progressToday)}%"></i><span class="bar-label" aria-hidden="true">${esc(remainingLabel)}</span></div>
+      <div class="bar" role="img" aria-label="${remainingAriaLabel}"><i style="width:${usagePercent(progressToday)}%"></i><span class="bar-label" aria-hidden="true">${esc(remainingLabel)}</span></div>
       <span class="usage-summary usage-limit" title="${onWindowDay ? "Allowed today" : "Limit today"}: ${esc(formatQuota(todayQuota ?? "?"))}" aria-label="${onWindowDay ? "Allowed today" : "Limit today"}: ${esc(formatQuota(todayQuota ?? "?"))}"><strong>${esc(formatQuota(todayQuota ?? "?"))}</strong></span>
     </div>
     <div class="row action-row">
@@ -378,9 +365,6 @@ function buildCard(d) {
   return card;
 }
 
-function barWidth(today) {
-  return usagePercent(today);
-}
 function esc(s){ return String(s??"").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
 window.addEventListener("hashchange", ()=>{ renderTabs(); renderDetail(); });

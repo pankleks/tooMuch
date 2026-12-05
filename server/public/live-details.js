@@ -58,6 +58,6 @@ function messageSentAt(value) {
   return Number.isNaN(date.getTime()) ? "Unknown time" : new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" }).format(date);
 }
 
-function messageSummary(message) {
+export function messageSummary(message) {
   return `${messageSentAt(message.created_at)} — ${message.text} — ${messageStatusLabel(message.status)}`;
 }

@@ -123,7 +123,7 @@ describe("api", () => {
     expect(adminScript.body).toContain('title="${onWindowDay ? "Allowed today" : "Limit today"}: ${esc(formatQuota(todayQuota ?? "?"))}"');
     expect(adminScript.body).toContain("async function copyTextToClipboard(text)");
     expect(adminScript.body).toContain('button.setAttribute("aria-label", "Copied to clipboard")');
-    expect(adminScript.body).toContain("function messageSentAt(value)");
+    expect(adminScript.body).toContain('import { messageSummary, updateLiveDetails } from "./live-details.js"');
     expect(adminScript.body).not.toContain("devices: ${devices.length}");
     expect(adminScript.body).toContain('recentMessageElement.title = recentMessages.map');
     expect(adminScript.body).toContain('Client version: ${d.client_version ? `v${d.client_version}` : "not reported"}');
@@ -209,10 +209,11 @@ describe("api", () => {
     const { device_id, token } = reg.json();
     const headers = { "x-device-token": token };
     const auth = { authorization: `Basic ${Buffer.from("admin:test-admin").toString("base64")}` };
-    const send = (counting?: boolean, client_version?: string) => app.inject({
+    const send = (counting?: boolean, client_version?: string, not_counting?: string | null) => app.inject({
       method: "POST", url: "/api/heartbeat", headers,
       payload: { device_id, date: localDate(), active_min: 1, locked: false,
-        ...(counting === undefined ? {} : { counting }), ...(client_version === undefined ? {} : { client_version }) },
+        ...(counting === undefined ? {} : { counting }), ...(client_version === undefined ? {} : { client_version }),
+        ...(not_counting === undefined ? {} : { not_counting }) },
     });
     const overviewDevice = async () => (await app.inject({ method: "GET", url: "/api/admin/overview", headers: auth })).json().devices[0];
 
@@ -220,6 +221,13 @@ describe("api", () => {
     expect((await overviewDevice()).counting).toBe(true);
     expect((await send(false)).statusCode).toBe(200);
     expect((await overviewDevice()).counting).toBe(false);
+    expect((await overviewDevice()).not_counting).toBe(null);
+    expect((await send(false, undefined, "locked")).statusCode).toBe(200);
+    expect((await overviewDevice()).not_counting).toBe("locked");
+    expect((await send(true, undefined, null)).statusCode).toBe(200);
+    expect((await overviewDevice()).not_counting).toBe(null);
+    expect((await send(false, undefined, "<script>")).statusCode).toBe(400);
+    expect((await send(false)).statusCode).toBe(200);
     expect((await send()).statusCode).toBe(200);
     const legacyHeartbeatDevice = await overviewDevice();
     expect(legacyHeartbeatDevice.counting).toBe(null);

@@ -16,8 +16,8 @@ public sealed class AgentConfig
 }
 
 /// <summary>
-/// Polling loop: GET config (30s, 10s in warning) + heartbeat 60s + local usage cache.
-/// Enforcement (lock) is done by the caller based on returned Decision.
+/// Server sync (config poll, heartbeat) and the local policy and usage cache.
+/// The service decides how often to call it and does the enforcement.
 /// </summary>
 public sealed class Agent : IDisposable
 {
@@ -36,6 +36,11 @@ public sealed class Agent : IDisposable
         TimeZoneInfo.FindSystemTimeZoneById(Policy.TimeZone));
     public string TodayKey { get; private set; } = "";
     private bool usageSynced;
+    // Day and total of the last successful usage write.
+    private string? savedKey;
+    private double savedSeconds;
+    // Finished days are resent until the server has them, then their files are deleted.
+    private const int ResendDays = 7;
 
     public Agent(AgentConfig cfg, Func<DateTime>? utcNow = null, Action<Exception>? logPersistenceError = null,
         HttpMessageHandler? httpHandler = null)
@@ -99,6 +104,8 @@ public sealed class Agent : IDisposable
                 file.Flush(flushToDisk: true);
             }
             File.Move(tmp, UsagePath(TodayKey), overwrite: true);
+            savedKey = TodayKey;
+            savedSeconds = ActiveSeconds;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -133,23 +140,29 @@ public sealed class Agent : IDisposable
     /// </summary>
     public void ReloadUsage()
     {
+        if (ReadSeconds(UsagePath(TodayKey)) is { } seconds) ActiveSeconds = Math.Max(ActiveSeconds, seconds);
+    }
+
+    private static double? ReadSeconds(string path)
+    {
         try
         {
-            var up = UsagePath(TodayKey);
-            if (File.Exists(up) && JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(up)) is { } m)
+            if (File.Exists(path) && JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(path)) is { } m)
             {
                 var seconds = m.TryGetValue("active_seconds", out var s) ? s : m.GetValueOrDefault("active_min") * 60;
-                if (double.IsFinite(seconds) && seconds >= 0) ActiveSeconds = Math.Max(ActiveSeconds, seconds);
+                if (double.IsFinite(seconds) && seconds >= 0) return seconds;
             }
         }
         catch { }
+        return null;
     }
 
     public void AddSeconds(double seconds)
     {
         if (!double.IsFinite(seconds) || seconds < 0) throw new ArgumentOutOfRangeException(nameof(seconds));
         ActiveSeconds += seconds;
-        SaveUsage();
+        // Write every 30 counted seconds, not every tick: a crash or power cut loses at most that.
+        if (savedKey != TodayKey || ActiveSeconds - savedSeconds >= 30) SaveUsage();
     }
 
     public async Task<bool> PollConfigAsync(CancellationToken ct)
@@ -172,15 +185,39 @@ public sealed class Agent : IDisposable
         return true;
     }
 
-    public async Task SendHeartbeatAsync(bool locked, bool counting, CancellationToken ct)
+    public async Task SendHeartbeatAsync(bool locked, bool counting, CancellationToken ct, string? notCounting = null)
+    {
+        var today = TodayKey;
+        await PostHeartbeatAsync(today, ActiveMinToday, locked, counting, notCounting, ct);
+        // Days that ended while the server was unreachable. The server keeps the
+        // highest total, so sending a day twice is harmless. yyyy-MM-dd keys sort as dates.
+        var oldest = DateKey(DateTime.ParseExact(today, "yyyy-MM-dd", CultureInfo.InvariantCulture).AddDays(-ResendDays));
+        foreach (var path in Directory.GetFiles(_cfg.DataDir, "usage-*.json"))
+        {
+            var date = Path.GetFileNameWithoutExtension(path)["usage-".Length..];
+            if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _)
+                || string.CompareOrdinal(date, today) >= 0) continue;
+            // Older days are no longer shown in the panel: just delete them.
+            if (string.CompareOrdinal(date, oldest) >= 0 && ReadSeconds(path) is { } seconds)
+                await PostHeartbeatAsync(date, (int)(seconds / 60), locked, counting, notCounting, ct);
+            File.Delete(path);
+        }
+    }
+
+    private async Task PostHeartbeatAsync(string date, int activeMin, bool locked, bool counting, string? notCounting, CancellationToken ct)
     {
         var url = $"{_cfg.ServerUrl.TrimEnd('/')}/api/heartbeat";
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Headers.Add("X-Device-Token", _cfg.Token);
-        req.Content = JsonContent.Create(new { device_id = _cfg.DeviceId, date = TodayKey, active_min = (double)ActiveMinToday, locked, counting, client_version = ClientVersion });
+        req.Content = JsonContent.Create(new { device_id = _cfg.DeviceId, date, active_min = (double)activeMin, locked, counting, not_counting = notCounting, client_version = ClientVersion });
         using var res = await _http.SendAsync(req, ct);
         res.EnsureSuccessStatusCode();
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        // Persist the tail that AddSeconds has not written yet.
+        if (ActiveSeconds > 0 && (savedKey != TodayKey || ActiveSeconds != savedSeconds)) SaveUsage();
+        _http.Dispose();
+    }
 }

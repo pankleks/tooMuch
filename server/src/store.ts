@@ -18,13 +18,8 @@ function filePath(dir: string, deviceId: string): string {
   return path.join(dir, `${deviceId}.json`);
 }
 
-export async function ensureDir(dir: string): Promise<void> {
-  await fs.mkdir(dir, { recursive: true });
-}
-
 /** Atomic write: tmp + rename. */
 export async function saveDevice(dir: string, device: DeviceFile): Promise<void> {
-  await ensureDir(dir);
   // trim usage to last 30 entries by date
   const keys = Object.keys(device.usage).sort();
   if (keys.length > 30) {
@@ -61,7 +56,6 @@ export async function loadDevice(dir: string, deviceId: string): Promise<DeviceF
 }
 
 export async function listDevices(dir: string): Promise<DeviceFile[]> {
-  await ensureDir(dir);
   const files = await fs.readdir(dir);
   const out: DeviceFile[] = [];
   for (const f of files) {
@@ -89,13 +83,8 @@ export async function deleteDevice(dir: string, deviceId: string): Promise<boole
   }
 }
 
-export interface RegisterResult {
-  created: boolean;
-  device: DeviceFile;
-}
-
 /** Auto-register: create default (no limits) device on first contact. */
-export async function registerDevice(dir: string, hostname: string): Promise<RegisterResult> {
+export async function registerDevice(dir: string, hostname: string): Promise<DeviceFile> {
   const base = normalizeHostname(hostname || "pc");
   const name = hostname?.slice(0, 80) || base;
   // Collision: same hostname already exists -> never overwrite; try fresh suffixes.
@@ -114,7 +103,7 @@ export async function registerDevice(dir: string, hostname: string): Promise<Reg
     usage: {},
   };
   await saveDevice(dir, device);
-  return { created: true, device };
+  return device;
 }
 
 export function isDeviceId(deviceId: string): boolean {
@@ -151,18 +140,24 @@ export function weekdayOf(dateStr: string): string {
 export async function recordHeartbeat(
   dir: string,
   device: DeviceFile,
-  entry: { date: string; active_min: number; locked: boolean; counting?: boolean; client_version?: string }
+  entry: { date: string; active_min: number; locked: boolean; counting?: boolean; not_counting?: string; client_version?: string }
 ): Promise<DeviceFile> {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) throw Object.assign(new Error("bad date"), { statusCode: 400 });
   const { day, mode } = dayRule(device, entry.date);
   const prev: UsageEntry | undefined = device.usage[entry.date];
   const active_min = Math.max(prev?.active_min ?? 0, Math.max(0, Math.floor(entry.active_min)));
-  device.usage[entry.date] = { active_min, mode, quota: snapshotQuota(day, mode, dailyBonusMin(device, entry.date)) };
+  // A late heartbeat for a finished day (sent after the PC was offline) must not
+  // replace that day's quota with the current schedule.
+  device.usage[entry.date] = prev && entry.date < localDate()
+    ? { ...prev, active_min }
+    : { active_min, mode, quota: snapshotQuota(day, mode, dailyBonusMin(device, entry.date)) };
   device.last_seen = new Date().toISOString();
   device.locked = entry.locked;
   // Older clients omit this field; clear stale status rather than retaining it.
   if (entry.counting === undefined) delete device.counting;
   else device.counting = entry.counting;
+  if (entry.counting === false && entry.not_counting) device.not_counting = entry.not_counting;
+  else delete device.not_counting;
   // Older clients omit this field; keep the most recently reported version.
   if (entry.client_version !== undefined) device.client_version = entry.client_version;
   await saveDevice(dir, device);

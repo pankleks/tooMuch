@@ -60,9 +60,10 @@ For upgrades, extract the new release and run `install.ps1` again with the same 
 ## Features
 
 - Per-device weekday limits and allowed time windows, edited in the admin panel.
-- Parents can add 15m, 30m, or 1h to a device's daily limit for today only; this never changes scheduled time windows.
+- Parents can add 15 minutes to a device's daily limit for today only (click again to add more); this never changes scheduled time windows.
 - Successful extra-time grants are saved with the device in `daily_bonus_log` and shown in small text under the matching day's **History → Quota**: timestamp, minutes added, resulting total bonus, admin account and connecting IP (a reverse proxy may appear instead of the browser). Logging starts after deploying this version; old grants cannot be reconstructed. The shared `admin` account does not identify a person. Deleting the device also deletes its log.
-- Active time is counted for the selected child's unlocked Windows session, including watching videos without input. Locked sessions, sleep, and other accounts are excluded.
+- Active time is counted for the selected child's unlocked Windows session, including watching videos without input. Locked sessions, sleep, and other accounts are excluded. Only an explicit "locked" state from Windows stops counting; if Windows cannot report the lock state, the child's active session still counts.
+- An orange dot means the PC is online but not counting. Hover over the device tab to see why: access is blocked, the child's screen is locked, or the child's account is not in use (for example, the child is signed in to another account).
 - Local desktop sessions always count while unlocked: Windows WTS input timestamps are not reliable for local activity detection. `count_only_active` / `idle_threshold_sec` apply to remote sessions with valid input timestamps; unavailable idle data never silently stops counting an already verified unlocked child session.
 - At the limit or outside an allowed window, the service disconnects the child's Windows session. Running apps remain open; signing in again disconnects the session while access is still blocked. This is not a Windows logon prohibition.
 - Five minutes after disconnecting the child, the service explicitly puts the whole PC to sleep, even if a game prevents idle sleep. Restoring access cancels pending sleep. Apps remain open; other signed-in users are affected too. Sleep failures are logged and retried after one minute. Wake timers are disabled for this suspend, but hardware/manual wakes remain possible; if access is still blocked after waking, sleep is requested again after five minutes.
@@ -71,6 +72,6 @@ For upgrades, extract the new release and run `install.ps1` again with the same 
 - Usage, connection status, recent messages, relative last-seen time, and compact durations such as `1h 30m` in the admin panel.
 - A responsive admin panel with History and Config tabs, installable as a PWA on desktop and mobile.
 - A child-session tray icon shows remaining time and access-window end. It is display-only; the service enforces limits independently.
-- Cached policy continues to enforce limits while the client is offline; usage syncs when the server is reachable again.
+- Cached policy continues to enforce limits while the client is offline; usage syncs when the server is reachable again, including days that ended offline (up to 7 days back).
 
 The client installs one background service and a small tray process for the child session. Closing the tray never stops accounting or enforcement. The server uses file-backed storage and supports one server process per data directory (do not share it between replicas).
